@@ -67,6 +67,10 @@
                     <TextBlock x:Name="TunnelAddressText" Style="{StaticResource Caption}" Margin="18,6,0,0"
                                FontFamily="Cascadia Mono, Consolas"
                                Text="Нужен, когда телефон не в домашнем Wi-Fi (мобильный интернет, учёба, кафе)."/>
+                    <TextBox x:Name="TunnelFixedAddressBox" Margin="18,8,0,0" Style="{StaticResource FieldTextBox}"
+                             ToolTip="Постоянный https-адрес вашего туннеля Cloudflare (например oli.example.com). Если он указан, код для телефона не меняется при каждом запуске."
+                             LostFocus="TunnelFixedAddress_LostFocus"
+                             TextChanged="TunnelFixedAddress_TextChanged"/>
                     <TextBlock x:Name="TunnelPairText" Margin="18,6,0,0" FontFamily="Cascadia Mono, Consolas"
                                FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Text=""/>
                     <TextBlock x:Name="TunnelLogText" Margin="18,8,0,0" FontSize="11" MaxHeight="76"

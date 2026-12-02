@@ -816,6 +816,145 @@ try
 finally { foreign.Stop(); }
 try { Directory.Delete(busyRoot, true); } catch { }
 
+// ------------------------------------------------------------ model folder
+// "Закину модель в папку — сервер поднимется с ней": these checks pin what that promise
+// means, without llama.cpp and without a 3 GB download.
+Console.WriteLine("Model folder");
+var modelRoot = Path.Combine(Path.GetTempPath(), "oli-models-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(modelRoot);
+try
+{
+    // A real (tiny) GGUF header: magic + version + tensor count + one metadata pair.
+    static void WriteGguf(string path, string architecture, ulong contextLength, int padTo)
+    {
+        using var stream = File.Create(path);
+        using var writer = new BinaryWriter(stream);
+        writer.Write("GGUF"u8.ToArray());
+        writer.Write((uint)3);
+        writer.Write((ulong)0);   // tensor count
+        writer.Write((ulong)2);   // metadata pairs
+        void WriteString(string value)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+            writer.Write((ulong)bytes.Length);
+            writer.Write(bytes);
+        }
+        WriteString("general.architecture");
+        writer.Write((uint)8);    // string
+        WriteString(architecture);
+        WriteString("general.context_length");
+        writer.Write((uint)5);    // int32
+        writer.Write((int)contextLength);
+        while (stream.Length < padTo) writer.Write((byte)0);
+    }
+
+    var bigFile = Path.Combine(modelRoot, "Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    WriteGguf(bigFile, "qwen2", 32768, 1024);
+
+    Check("a GGUF in the folder is found", () => LocalModelFolder.Scan(modelRoot).Count == 1);
+    Check("the file is recognised as GGUF", () => LocalModelFolder.LooksLikeGguf(bigFile));
+    Check("quantisation is read from the file name",
+        () => LocalModelFolder.GuessQuantization("Qwen2.5-7B-Instruct-Q4_K_M.gguf") == "Q4_K_M");
+    Check("the display name drops the technical tail", () =>
+    {
+        var model = LocalModelFolder.Scan(modelRoot)[0];
+        return model.DisplayName.Contains("Qwen2.5 7B", StringComparison.OrdinalIgnoreCase) &&
+               !model.DisplayName.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase);
+    });
+    Check("context size is read from the GGUF header", () =>
+    {
+        var model = LocalModelFolder.Scan(modelRoot)[0];
+        return model.ContextSize == 32768;
+    });
+
+    // The classic broken download: an HTML error page saved with a .gguf name.
+    var fakeFile = Path.Combine(modelRoot, "broken-model.gguf");
+    File.WriteAllText(fakeFile, "<html><body>404 Not Found</body></html>");
+    Check("an HTML page named .gguf is not a model", () => !LocalModelFolder.LooksLikeGguf(fakeFile));
+    Check("the broken file is reported in words, not loaded", () =>
+    {
+        var model = LocalModelFolder.Inspect(fakeFile);
+        return model is not null && LocalModelFolder.Problem(model).Length > 0;
+    });
+
+    Check("a tiny file is rejected as an unfinished download", () =>
+    {
+        var tiny = Path.Combine(modelRoot, "tiny.gguf");
+        WriteGguf(tiny, "llama", 4096, 64);
+        var model = LocalModelFolder.Inspect(tiny);
+        return model is not null && LocalModelFolder.Problem(model).Contains("слишком мал");
+    });
+
+    // Split models: only part 00001 is the model entry.
+    Directory.CreateDirectory(Path.Combine(modelRoot, "split"));
+    foreach (var part in new[] { "00001", "00002" })
+    {
+        var path = Path.Combine(modelRoot, "split", $"Big-Model-Q4_0-{part}-of-00002.gguf");
+        WriteGguf(path, "llama", 8192, 2048);
+    }
+    Check("split models are listed once, by their first part", () =>
+    {
+        var split = LocalModelFolder.Scan(Path.Combine(modelRoot, "split"));
+        return split.Count == 1 && split[0].FileName.Contains("00001-of-00002");
+    });
+
+    Check("the biggest valid model is picked by default", () =>
+    {
+        var picked = LocalModelFolder.Pick(null, modelRoot);
+        return picked is not null && picked.SizeBytes >= 1024 && !picked.FileName.Contains("broken");
+    });
+    Check("an explicitly chosen file wins", () =>
+        LocalModelFolder.Pick(Path.Combine(modelRoot, "Qwen2.5-7B-Instruct-Q4_K_M.gguf"), modelRoot)?.FileName
+            == "Qwen2.5-7B-Instruct-Q4_K_M.gguf");
+    Check("the folder read-me is created once", () =>
+    {
+        var folder = LocalModelFolder.Ensure(Path.Combine(modelRoot, "fresh"));
+        var readme = Path.Combine(folder, "ЧТО-СЮДА-КЛАСТЬ.txt");
+        return File.Exists(readme) && LocalModelFolder.Ensure(folder) == folder;
+    });
+
+    // The engine command line: -m <file>, never a Hugging Face download.
+    var settings = new OliSettings { ContextSize = 8192, GpuLayers = 99, CpuThreads = 4 };
+    var planModel = LocalModelFolder.Scan(modelRoot)[0];
+    var plan = EngineLauncher.Plan(planModel, settings);
+    Check("the engine is started with -m and the chosen file", () =>
+    {
+        var index = plan.Arguments.ToList().IndexOf("-m");
+        return plan.CanStart && index >= 0 && plan.Arguments[index + 1] == planModel.Path;
+    });
+    Check("the engine never asks llama.cpp to download a model", () =>
+        !plan.Arguments.Contains("-hf") && !plan.Arguments.Contains("--hf-repo"));
+    Check("the context is clamped to what the file supports", () =>
+    {
+        var small = new OliSettings { ContextSize = 65536 };
+        var limited = EngineLauncher.Plan(planModel, small);
+        var index = limited.Arguments.ToList().IndexOf("--ctx-size");
+        return limited.Arguments[index + 1] == "32768";
+    });
+    Check("an empty folder explains what to do instead of failing silently", () =>
+    {
+        var empty = EngineLauncher.Plan(null, settings);
+        return !empty.CanStart && empty.Problem.Contains("папк", StringComparison.OrdinalIgnoreCase);
+    });
+    Check("a broken file blocks the start with a readable reason", () =>
+    {
+        var broken = LocalModelFolder.Inspect(fakeFile);
+        var refused = EngineLauncher.Plan(broken, settings);
+        return !refused.CanStart && refused.Problem.Length > 10;
+    });
+
+    // A stable public address (named Cloudflare tunnel) for the phone.
+    Check("a fixed tunnel address is normalised", () =>
+        TunnelAddress.Normalize("oli.example.com/") == "https://oli.example.com" &&
+        TunnelAddress.Normalize("https://Oli.Example.com/path") == "https://oli.example.com");
+    Check("plain http is refused for public access", () => TunnelAddress.Normalize("http://oli.example.com") == "");
+    Check("an empty fixed address means 'temporary tunnel'", () => TunnelAddress.Normalize("  ") == "");
+}
+finally
+{
+    try { Directory.Delete(modelRoot, true); } catch { }
+}
+
 // ------------------------------------------------------------ startup must not hang
 // 1.12.5 shipped a deadlock: OnStartup waited synchronously on an async port probe that
 // captured the UI thread's SynchronizationContext, so OLI.exe ran with no window at all.

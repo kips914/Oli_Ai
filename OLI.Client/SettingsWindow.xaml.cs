@@ -22,10 +22,15 @@ public partial class SettingsWindow : Window
         ("5 ГБ", 5L * 1024 * 1024 * 1024),
     ];
 
-    public bool RestartRequested { get; private set; }
+    private List<LocalModel> _localModels = [];
 
     /// <summary>Raised with the new llama.cpp / Ollama address when the user edits it.</summary>
     public event Action<string>? EngineUrlChanged;
+
+    public bool RestartRequested { get; private set; }
+
+    /// <summary>Set when the chosen local file changed and the engine must be restarted with it.</summary>
+    public bool EngineRestartRequested { get; private set; }
 
     public SettingsWindow(OliSettings settings)
     {
@@ -54,6 +59,10 @@ public partial class SettingsWindow : Window
         var index = ModelCatalog.All.ToList().FindIndex(m => m.Id == current.Id);
         ModelCombo.SelectedIndex = index >= 0 ? index : 0;
         UpdateModelDescription();
+
+        LocalModelPathBox.Text = LocalModelFolder.Ensure();
+        AutoStartLocalModelToggle.IsChecked = settings.AutoStartLocalModel;
+        LoadLocalModels(settings.LocalModelPath);
 
         QuotaCombo.Items.Clear();
         foreach (var (label, _) in Quotas) QuotaCombo.Items.Add(label);
@@ -130,6 +139,78 @@ public partial class SettingsWindow : Window
         UpdateLabels();
     }
 
+    // ------------------------------------------------------------- local models
+
+    /// <summary>
+    /// Fills the dropdown with the .gguf files found in the folder. The first entry is always
+    /// "нет файла" so the user can go back to the catalogue model instead.
+    /// </summary>
+    private void LoadLocalModels(string? selectedPath)
+    {
+        _localModels = LocalModelFolder.Scan().ToList();
+        LocalModelCombo.Items.Clear();
+        LocalModelCombo.Items.Add("— не использовать папку моделей —");
+        foreach (var model in _localModels)
+        {
+            var problem = LocalModelFolder.Problem(model);
+            LocalModelCombo.Items.Add(problem.Length > 0 ? $"⚠ {model.Describe}" : model.Describe);
+        }
+
+        var index = 0;
+        if (!string.IsNullOrWhiteSpace(selectedPath))
+        {
+            var found = _localModels.FindIndex(m =>
+                string.Equals(m.Path, selectedPath, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(m.FileName, Path.GetFileName(selectedPath), StringComparison.OrdinalIgnoreCase));
+            if (found >= 0) index = found + 1;
+        }
+        LocalModelCombo.SelectedIndex = index;
+        UpdateLocalModelStatus();
+    }
+
+    private void UpdateLocalModelStatus()
+    {
+        if (LocalModelCombo.SelectedIndex <= 0)
+        {
+            LocalModelStatusText.Text = _localModels.Count == 0
+                ? $"Файлов .gguf пока нет. Папка: {AppPaths.ModelsRoot}"
+                : $"Найдено файлов: {_localModels.Count}. Выберите один, чтобы OLI поднял движок с ним.";
+            return;
+        }
+
+        var model = _localModels[LocalModelCombo.SelectedIndex - 1];
+        var problem = LocalModelFolder.Problem(model);
+        LocalModelStatusText.Text = problem.Length > 0
+            ? problem
+            : $"{model.Path}\nКонтекст модели: {(model.ContextSize > 0 ? model.ContextSize.ToString() : "не указан")} · " +
+              $"размер {TextFormats.Size(model.SizeBytes)}. Движок поднимется на порту {LocalEngine.Port}.";
+    }
+
+    private void LocalModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        UpdateLocalModelStatus();
+    }
+
+    private void RefreshModels_Click(object sender, RoutedEventArgs e)
+    {
+        var previous = LocalModelCombo.SelectedIndex;
+        LoadLocalModels(previous > 0 && previous - 1 < _localModels.Count ? _localModels[previous - 1].Path : null);
+    }
+
+    private void OpenModelsFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = LocalModelFolder.Ensure();
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "OLI");
+        }
+    }
+
     private void ClearCache_Click(object sender, RoutedEventArgs e)
     {
         SettingsStore.ClearCache();
@@ -158,7 +239,9 @@ public partial class SettingsWindow : Window
             $"Данные: {AppPaths.DataRoot}\nWorkspace: {AppPaths.WorkspaceRoot}\n" +
             $"GPU layers: {(int)GpuSlider.Value}\nКонтекст: {(int)ContextSlider.Value}\n" +
             $"Потоки CPU: {(int)ThreadsSlider.Value}\nРежим: {_settings.Mode}\n" +
-            $"llama.cpp: {_settings.LlamaBaseUrl}\nGitHub: {_settings.GitHubRepositoryUrl}",
+            $"llama.cpp: {_settings.LlamaBaseUrl}\nGitHub: {_settings.GitHubRepositoryUrl}\n" +
+            $"Папка моделей: {AppPaths.ModelsRoot}\n" +
+            $"Выбранный файл: {(_settings.LocalModelPath.Length > 0 ? _settings.LocalModelPath : "(не выбран — используется каталог)")}",
             Localization.T("diagnostics.title"), MessageBoxButton.OK, MessageBoxImage.Information);
 
     private void Reset_Click(object sender, RoutedEventArgs e)
@@ -207,13 +290,26 @@ public partial class SettingsWindow : Window
             .ToList();
         if (QuotaCombo.SelectedIndex >= 0) _settings.WorkspaceQuotaBytes = Quotas[QuotaCombo.SelectedIndex].Bytes;
 
+        var previousLocal = _settings.LocalModelPath;
+        _settings.AutoStartLocalModel = AutoStartLocalModelToggle.IsChecked == true;
+        _settings.LocalModelPath = LocalModelCombo.SelectedIndex > 0 && LocalModelCombo.SelectedIndex - 1 < _localModels.Count
+            ? _localModels[LocalModelCombo.SelectedIndex - 1].Path
+            : "";
+
+        // The engine must be restarted with the new file, otherwise the chat keeps answering
+        // with whatever was loaded before — the single most confusing outcome of this screen.
+        if (!string.Equals(previousLocal, _settings.LocalModelPath, StringComparison.OrdinalIgnoreCase))
+            EngineRestartRequested = true;
+
         if (ModelCombo.SelectedIndex >= 0 && ModelCombo.SelectedIndex < ModelCatalog.All.Count)
         {
             var model = ModelCatalog.All[ModelCombo.SelectedIndex];
             if (!string.Equals(model.Gguf, _settings.ModelGguf, StringComparison.OrdinalIgnoreCase))
             {
                 ModelCatalog.Apply(_settings, model);
-                RestartRequested = true;
+                // A local file wins over the catalogue: switching the catalogue entry must not
+                // silently point the engine back at a Hugging Face download.
+                if (_settings.LocalModelPath.Length == 0) RestartRequested = true;
             }
         }
 

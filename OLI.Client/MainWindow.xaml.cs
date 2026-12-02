@@ -34,6 +34,8 @@ public partial class MainWindow : Window
     private readonly OliServerClient _phoneClient = new();
     private TelegramBot? _bot;
     private ServerHost? _serverHost;
+    /// <summary>llama-server started from the "модели" folder (the local GGUF path).</summary>
+    private readonly LocalEngine _engine = new();
     private ChatMessage? _streamingMessage;
     private string _workspaceCwd = "";
     private bool _busy;
@@ -82,6 +84,7 @@ public partial class MainWindow : Window
             // A window restored on a monitor that no longer exists is invisible: the process
             // runs, the taskbar entry exists, and the user sees nothing. Pull it back.
             EnsureOnScreen();
+            StartLocalModelIfConfigured();
             await RefreshStatusAsync();
             _ = CheckForUpdatesOnStartupAsync();
             if (_settings.Telegram.Enabled && !string.IsNullOrWhiteSpace(_settings.Telegram.BotToken))
@@ -97,6 +100,7 @@ public partial class MainWindow : Window
             OliLog.EntryAdded -= OnLogEntry;
             _ = _bot?.DisposeAsync();
             if (_serverHost is not null) _ = _serverHost.DisposeAsync();
+            _engine.Dispose();
             _phoneClient.Dispose();
             _llama.Dispose();
             _web.Dispose();
@@ -490,9 +494,63 @@ public partial class MainWindow : Window
             _settings.AllowCommandExecution, _settings.AllowedCommands);
         RefreshWorkspace();
 
-        if (!string.Equals(previousModel, _settings.ModelGguf, StringComparison.OrdinalIgnoreCase))
+        if (window.EngineRestartRequested) StartLocalModelIfConfigured(force: true);
+        else if (!string.Equals(previousModel, _settings.ModelGguf, StringComparison.OrdinalIgnoreCase) &&
+                 _settings.LocalModelPath.Length == 0)
             RestartEngine();
         if (window.RestartRequested) RestartApplication();
+    }
+
+    // ================================================================ local model
+
+    /// <summary>
+    /// Starts llama-server with the .gguf from the model folder. Called at launch (when the
+    /// user asked for it), after choosing a file in Settings, and from the console button.
+    /// Never throws: every outcome ends up in the log and in the status line.
+    /// </summary>
+    private void StartLocalModelIfConfigured(bool force = false)
+    {
+        try
+        {
+            LocalModelFolder.Ensure();
+            if (_settings.LocalModelPath.Length == 0 && !force && !_settings.AutoStartLocalModel) return;
+
+            if (!_engine.StartFromFolder(_settings, out var message, out var model))
+            {
+                OliLog.Info("ENGINE", message);
+                StatusText.Text = message;
+                return;
+            }
+
+            if (model is not null)
+            {
+                _settings.LocalModelPath = model.Path;
+                _settings.ModelDisplayName = model.DisplayName;
+                SettingsStore.Save(_settings);
+                ModelText.Text = model.DisplayName;
+            }
+            StatusText.Text = message;
+        }
+        catch (Exception ex)
+        {
+            OliLog.Error("ENGINE", "Запуск модели из папки: " + ex);
+            StatusText.Text = "Не удалось запустить модель из папки: " + ex.Message;
+        }
+    }
+
+    private void RestartLocalModel_Click(object sender, RoutedEventArgs e) => StartLocalModelIfConfigured(force: true);
+
+    private void OpenModelsFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var folder = LocalModelFolder.Ensure();
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            OliLog.Warning("MODELS", ex.Message);
+        }
     }
 
     /// <summary>

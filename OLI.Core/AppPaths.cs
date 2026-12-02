@@ -12,6 +12,13 @@ public static class AppPaths
     public static string ProfileFile => Path.Combine(MemoryRoot, "user_profile.json");
     public static string MemoryFile => Path.Combine(MemoryRoot, "memory.json");
 
+    /// <summary>
+    /// Where the user drops GGUF files. OLI scans this folder and starts llama-server with the
+    /// chosen file (<c>-m</c>) instead of downloading a model by name — "закинул модель в папку,
+    /// сервер поднялся с ней".
+    /// </summary>
+    public static string ModelsRoot => Path.Combine(DataRoot, "models");
+
     /// <summary>Root of the model's file workspace (sandbox, 1 GB by default).</summary>
     public static string WorkspaceRoot => Path.Combine(DataRoot, "workspace");
     /// <summary>The sandbox root itself — model paths are relative to it.</summary>
@@ -25,6 +32,7 @@ public static class AppPaths
         foreach (var path in new[]
                  {
                      DataRoot, MemoryRoot, CacheRoot, ConversationsRoot, LogsRoot,
+                     ModelsRoot,
                      WorkspaceRoot, WorkspaceArchiveRoot, WorkspaceTrashRoot
                  })
             Directory.CreateDirectory(path);

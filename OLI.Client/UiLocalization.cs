@@ -53,7 +53,16 @@ public static class UiLocalization
         w.SaveButton.Content = Localization.T("save");
 
         var english = Localization.Current == OliLanguage.English;
-        w.ModelSectionText.Text = english ? "Model" : "Модель";
+        w.ModelSectionText.Text = english ? "Model" : "Модель (из каталога)";
+        w.LocalModelSectionText.Text = english ? "Models in a folder" : "Модели в папке";
+        w.LocalModelHintText.Text = english
+            ? "Drop a .gguf into this folder and OLI will serve that file. Nothing to download."
+            : "Закиньте .gguf в эту папку — OLI поднимет llama-server с этим файлом. Скачивать ничего не нужно.";
+        w.OpenModelsFolderButton.Content = english ? "📂 Open models folder" : "📂 Открыть папку моделей";
+        w.RefreshModelsButton.Content = english ? "⟳ Refresh list" : "⟳ Обновить список";
+        w.AutoStartLocalModelToggle.Content = english
+            ? "Start the folder model when OLI launches"
+            : "Запускать модель из папки при старте OLI";
         w.WorkspaceSectionText.Text = "Workspace";
         w.ThinkingToggle.Content = english
             ? "Thinking mode — slower, but more accurate"

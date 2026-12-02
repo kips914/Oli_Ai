@@ -127,6 +127,12 @@
                 <!-- Bottom actions -->
                 <StackPanel Grid.Row="3">
                     <Border Style="{StaticResource Divider}"/>
+                    <Button x:Name="ModelsFolderButton" Content="📁  Папка моделей" Click="OpenModelsFolder_Click"
+                            Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" Margin="0,4,0,0"
+                            ToolTip="Открыть папку, куда кладутся .gguf-файлы"/>
+                    <Button x:Name="StartModelButton" Content="▶  Запустить модель из папки" Click="RestartLocalModel_Click"
+                            Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" Margin="0,4,0,0"
+                            ToolTip="Поднять llama-server с файлом из папки моделей"/>
                     <Button x:Name="SettingsButton" Content="⚙  Настройки" Click="OpenFullSettings_Click"
                             Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch" Margin="0,4,0,0"/>
                 </StackPanel>

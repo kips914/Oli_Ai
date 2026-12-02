@@ -97,6 +97,12 @@ public sealed class TunnelSettings
     public string AuthToken { get; set; } = "";
     /// <summary>Any command that prints a public https URL (Mode = custom), e.g. a named Cloudflare tunnel.</summary>
     public string CustomCommand { get; set; } = "";
+    /// <summary>
+    /// A ready-made public https address (a named Cloudflare tunnel the user created by hand,
+    /// or a domain in front of the quick tunnel). When set, the phone pairs with this address
+    /// immediately — no need to wait for cloudflared to print a URL, and it never changes.
+    /// </summary>
+    public string FixedAddress { get; set; } = "";
     /// <summary>Last public address the tunnel reported, kept for the phone's join code.</summary>
     public string LastPublicUrl { get; set; } = "";
 }
@@ -139,6 +145,17 @@ public sealed class OliSettings
     public int Parallel { get; set; } = 1;
     public int CpuThreads { get; set; } = 8;
     public int GpuLayers { get; set; } = 99;
+
+    // ---- local model folder ("модели") ----------------------------------
+    /// <summary>
+    /// The .gguf the user dropped into the model folder. When set and the file exists,
+    /// OLI starts llama-server with <c>-m &lt;file&gt;</c> instead of downloading by name.
+    /// </summary>
+    public string LocalModelPath { get; set; } = "";
+    /// <summary>Optional custom llama-server.exe path; empty = look next to OLI.exe.</summary>
+    public string LlamaServerPath { get; set; } = "";
+    /// <summary>Start the engine automatically on launch using the file from the model folder.</summary>
+    public bool AutoStartLocalModel { get; set; } = true;
 
     // ---- workspace (sandboxed file sandbox for the model) ----------------
     public bool WorkspaceEnabled { get; set; } = true;

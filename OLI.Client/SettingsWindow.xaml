@@ -35,8 +35,25 @@
                 </StackPanel>
                 <TextBlock x:Name="EngineHintText" Style="{StaticResource Caption}" Margin="0,0,0,14" TextWrapping="Wrap" Text=""/>
 
+                <!-- ===== Local model folder ===== -->
+                <TextBlock x:Name="LocalModelSectionText" Text="Модели в папке" Style="{StaticResource SectionTitle}"/>
+                <TextBlock x:Name="LocalModelHintText" Style="{StaticResource Caption}" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Text="Закиньте .gguf в эту папку — OLI поднимет llama-server с этим файлом. Скачивать ничего не нужно."/>
+                <TextBox x:Name="LocalModelPathBox" Style="{StaticResource FieldTextBox}" Margin="0,0,0,6" IsReadOnly="True"/>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                    <Button x:Name="OpenModelsFolderButton" Content="📂 Открыть папку моделей" Click="OpenModelsFolder_Click"
+                            Style="{StaticResource GhostButton}" Margin="0,0,8,0"/>
+                    <Button x:Name="RefreshModelsButton" Content="⟳ Обновить список" Click="RefreshModels_Click"
+                            Style="{StaticResource GhostButton}"/>
+                </StackPanel>
+                <ComboBox x:Name="LocalModelCombo" Style="{StaticResource FieldComboBox}" Margin="0,0,0,6"
+                          SelectionChanged="LocalModelCombo_SelectionChanged"/>
+                <TextBlock x:Name="LocalModelStatusText" Style="{StaticResource Caption}" Margin="0,0,0,10" TextWrapping="Wrap" Text=""/>
+                <CheckBox x:Name="AutoStartLocalModelToggle" Content="Запускать модель из папки при старте OLI"
+                          Style="{StaticResource ListCheckBox}" Margin="0,0,0,14"/>
+
                 <!-- ===== Model ===== -->
-                <TextBlock x:Name="ModelSectionText" Text="Модель" Style="{StaticResource SectionTitle}"/>
+                <TextBlock x:Name="ModelSectionText" Text="Модель (из каталога)" Style="{StaticResource SectionTitle}"/>
                 <ComboBox x:Name="ModelCombo" Style="{StaticResource FieldComboBox}" Margin="0,0,0,6"
                           SelectionChanged="ModelCombo_SelectionChanged"/>
                 <TextBlock x:Name="ModelDescriptionText" Style="{StaticResource Caption}" Margin="0,0,0,10"/>

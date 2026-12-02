@@ -139,6 +139,16 @@ public sealed class TunnelManager : IDisposable
             return false;
         }
 
+        // A named tunnel (or a domain the user already pointed here) gives one stable address.
+        // Set it before cloudflared starts: the pairing code is then correct from the first
+        // second instead of "wait, it will appear".
+        var fixedAddress = NormalizeAddress(settings.FixedAddress);
+        if (fixedAddress.Length > 0)
+        {
+            PublicUrl = fixedAddress;
+            Set($"Туннель: адрес {fixedAddress} (постоянный)", running: true);
+        }
+
         _triedPlainFlags = false;
         var psi = BuildStartInfo(resolved, settings, port);
         try
@@ -148,7 +158,9 @@ public sealed class TunnelManager : IDisposable
                 Set(LastError.Length > 0 ? LastError : "Не удалось запустить процесс туннеля.", running: false);
                 return false;
             }
-            Set("Туннель запускается, жду публичный адрес…", running: true);
+            Set(fixedAddress.Length > 0
+                ? "Туннель запускается, проверяю постоянный адрес…"
+                : "Туннель запускается, жду публичный адрес…", running: true);
 
             // cloudflared prints the URL within ~5-20 s; give up after 45 s.
             var deadline = DateTime.UtcNow.AddSeconds(45);
@@ -359,6 +371,13 @@ public sealed class TunnelManager : IDisposable
             start.Environment["NGROK_AUTHTOKEN"] = settings.AuthToken;
         return start;
     }
+
+    /// <summary>
+    /// Accepts "oli.example.com", "https://oli.example.com/" and returns "https://oli.example.com".
+    /// The rule lives in <see cref="OLI.Core.TunnelAddress"/> so the phone, the PC and the tests
+    /// agree on what a usable public address is.
+    /// </summary>
+    public static string NormalizeAddress(string? raw) => OLI.Core.TunnelAddress.Normalize(raw);
 
     private void OnLine(string? line)
     {

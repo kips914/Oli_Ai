@@ -3,14 +3,18 @@
     Starts the llama.cpp server with the model selected in OLI settings.
 
     Model selection order:
-      1. -Model <id|hf-spec> CLI argument
-      2. settings.json  ->  ModelGguf
+      0. -Path <file.gguf> CLI argument
+      1. a .gguf file in %LOCALAPPDATA%\OLI\models (settings.json -> LocalModelPath wins,
+         otherwise the biggest valid file in that folder)
+      2. settings.json  ->  ModelGguf  (downloaded by llama-server via -hf)
       3. models.json    ->  default  (Qwen3.5 4B Q4_K_M)
 
-    The GGUF is fetched by llama-server itself via -hf and cached under models\.
+    A file from the model folder is loaded with -m, so nothing is downloaded: drop in a
+    GGUF, run OLI, and the engine serves exactly that file.
 #>
 param(
     [string]$Model = '',
+    [string]$Path = '',
     [switch]$Cpu,
     [switch]$NoDownload,
     [switch]$Restart
@@ -21,6 +25,7 @@ $root       = Split-Path -Parent $PSScriptRoot
 $server     = Join-Path $root 'third_party\llama.cpp\build\bin\Release\llama-server.exe'
 $modelsDir  = Join-Path $root 'models'
 $dataRoot   = Join-Path $env:LOCALAPPDATA 'OLI'
+$userModels = Join-Path $dataRoot 'models'
 $settings   = Join-Path $dataRoot 'settings.json'
 $catalog    = Join-Path $PSScriptRoot 'models.json'
 
@@ -46,6 +51,29 @@ if (!(Test-Path $server)) { throw 'llama-server.exe отсутствует по�
 New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
 
 # ---------------------------------------------------------------- model choice
+# 0. An explicit file always wins.
+$localFile = $null
+if ($Path -and (Test-Path $Path)) { $localFile = (Resolve-Path $Path).Path }
+
+# 1. The "модели" folder: what the user actually put there. settings.json -> LocalModelPath
+#    wins; otherwise the biggest valid GGUF is used (split files: part 00001 only).
+if (-not $localFile -and (Test-Path $settings)) {
+    try {
+        $s = Get-Content $settings -Raw | ConvertFrom-Json
+        if ($s.LocalModelPath -and (Test-Path $s.LocalModelPath)) { $localFile = $s.LocalModelPath }
+    } catch { }
+}
+if (-not $localFile -and (Test-Path $userModels)) {
+    $candidates = Get-ChildItem -Path $userModels -Filter *.gguf -File -Recurse -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Name -notmatch '-\d{5}-of-\d{5}\.gguf$' -or $_.Name -match '-00001-of-' } |
+                  Sort-Object Length -Descending
+    if ($candidates) { $localFile = $candidates[0].FullName }
+}
+if ($localFile) {
+    $sizeGb = [math]::Round((Get-Item $localFile).Length / 1GB, 2)
+    Write-Host "Модель из папки: $localFile ($sizeGb ГБ)"
+}
+
 $gguf = $null
 if ($Model) { $gguf = $Model }
 if (-not $gguf -and (Test-Path $settings)) {
@@ -99,14 +127,18 @@ if ($Cpu) { $gpu = 0 }
 $thinkFlag = if ($thinking) { '/think' } else { '/no_think' }
 
 Write-Host '======================================'
-Write-Host " OLI engine — $gguf"
+if ($localFile) { Write-Host " OLI engine — file: $(Split-Path -Leaf $localFile)" } else { Write-Host " OLI engine — $gguf" }
 Write-Host '======================================'
 Write-Host " ctx=$ctx  gpu-layers=$gpu  threads=$threads  batch=$batch  ubatch=$ubatch  parallel=$parallel"
 Write-Host " sampling: temp=$temp top_p=$topP top_k=$topK repeat=$repeat  thinking=$thinking"
 
-$arguments = @(
-    '-hf', $gguf,
-    '--models-dir', $modelsDir,
+# A file from the model folder is passed as -m: llama-server loads it directly.
+$modelArgs = if ($localFile) { @('-m', $localFile) } else { @('-hf', $gguf, '--models-dir', $modelsDir) }
+
+# @() around an array would keep it as one element and splatting would pass a single blob.
+$arguments = @()
+$arguments += $modelArgs
+$arguments += @(
     '--host', '127.0.0.1',
     '--port', '8080',
     '--ctx-size', $ctx,

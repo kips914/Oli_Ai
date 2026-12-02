@@ -26,6 +26,12 @@ public partial class AdminWindow : Window
     private TunnelManager? _tunnel;
     private List<AdminUser> _users = [];
 
+    /// <summary>
+    /// The tunnel settings instance this window is editing. Set in the constructor so the
+    /// address the user types is saved with the same object the tunnel starts from.
+    /// </summary>
+    internal static TunnelSettings? PendingTunnelSettings;
+
     /// <summary>Never null after construction; kept nullable only for the Closed handler.</summary>
     private TunnelManager Tunnel => _tunnel ??= new TunnelManager();
 
@@ -34,12 +40,16 @@ public partial class AdminWindow : Window
         InitializeComponent();
         _host = host;
         _tunnelSettings = tunnelSettings ?? new TunnelSettings();
+        PendingTunnelSettings = _tunnelSettings;
         _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{host.Options.Port}"), Timeout = TimeSpan.FromSeconds(15) };
         _tunnel = App.TakeSetupTunnel() ?? new TunnelManager();
         _host.StatusChanged += OnServerStatusChanged;
         _tunnel.Changed += OnTunnelChanged;
         Loaded += async (_, _) =>
         {
+            _loadingFixedAddress = true;
+            TunnelFixedAddressBox.Text = _tunnelSettings.FixedAddress;
+            _loadingFixedAddress = false;
             RefreshServerState();
             RefreshTunnelState();
             await LoadUsersAsync();
@@ -156,6 +166,49 @@ public partial class AdminWindow : Window
         }
     }
 
+    // ------------------------------------------------------- fixed tunnel address
+
+    private bool _loadingFixedAddress;
+
+    private void TunnelFixedAddress_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (_loadingFixedAddress || !IsLoaded) return;
+        var normalized = TunnelManager.NormalizeAddress(TunnelFixedAddressBox.Text);
+        _tunnelSettings.FixedAddress = normalized;
+        SaveTunnelSettings();
+    }
+
+    private void TunnelFixedAddress_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Show what was actually stored: "oli.example.com/" becomes "https://oli.example.com",
+        // and a typo becomes an empty field with an explanation instead of a silent failure.
+        var normalized = TunnelManager.NormalizeAddress(TunnelFixedAddressBox.Text);
+        _loadingFixedAddress = true;
+        TunnelFixedAddressBox.Text = normalized;
+        _loadingFixedAddress = false;
+        TunnelFixedAddressBox.ToolTip = normalized.Length > 0
+            ? $"Постоянный адрес: {normalized}"
+            : "Пусто — туннель выдаст временный адрес при каждом запуске.";
+    }
+
+    /// <summary>
+    /// Persists the edited tunnel settings. Load → merge → save keeps unrelated changes the
+    /// main window may have written meanwhile (the main window is still alive behind us).
+    /// </summary>
+    private static void SaveTunnelSettings()
+    {
+        try
+        {
+            var current = SettingsStore.Load();
+            if (PendingTunnelSettings is { } pending) current.Server.Tunnel = pending;
+            SettingsStore.Save(current);
+        }
+        catch (Exception ex)
+        {
+            OliLog.Warning("TUNNEL", "Не удалось сохранить адрес туннеля: " + ex.Message);
+        }
+    }
+
     private void OnTunnelChanged()
     {
         _phoneReportShown = false;
@@ -172,7 +225,11 @@ public partial class AdminWindow : Window
             ? Tunnel.PublicUrl + "  ·  этот адрес меняется при каждом запуске, поэтому используйте код подключения"
             : Tunnel.StatusLine;
 
-        var url = running ? Tunnel.PublicUrl : _tunnelSettings.LastPublicUrl;
+        var url = running
+            ? Tunnel.PublicUrl
+            : (TunnelManager.NormalizeAddress(_tunnelSettings.FixedAddress) is { Length: > 0 } fixedUrl
+                ? fixedUrl
+                : _tunnelSettings.LastPublicUrl);
         var pairing = new List<string>();
         if (!string.IsNullOrWhiteSpace(url))
         {
