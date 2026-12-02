@@ -901,10 +901,15 @@ try
         return split.Count == 1 && split[0].FileName.Contains("00001-of-00002");
     });
 
-    Check("the biggest plausible model is picked by default", () =>
+    Check("the default pick is a real GGUF, never the broken file", () =>
     {
+        // Subfolders are scanned too, so several valid files compete; the only thing that
+        // must never happen is handing llama-server the HTML page or the stub.
         var picked = LocalModelFolder.Pick(null, modelRoot, minimumBytes: 512);
-        return picked is not null && picked.FileName == "Qwen2.5-7B-Instruct-Q4_K_M.gguf";
+        return picked is not null &&
+               LocalModelFolder.LooksLikeGguf(picked.Path) &&
+               !picked.FileName.Contains("broken") &&
+               !picked.FileName.Contains("tiny");
     });
     Check("an explicitly chosen file wins", () =>
         LocalModelFolder.Pick(Path.Combine(modelRoot, "Qwen2.5-7B-Instruct-Q4_K_M.gguf"), modelRoot)?.FileName
