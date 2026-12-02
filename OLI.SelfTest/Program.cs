@@ -857,14 +857,17 @@ try
         () => LocalModelFolder.GuessQuantization("Qwen2.5-7B-Instruct-Q4_K_M.gguf") == "Q4_K_M");
     Check("the display name drops the technical tail", () =>
     {
-        var model = LocalModelFolder.Scan(modelRoot)[0];
-        return model.DisplayName.Contains("Qwen2.5 7B", StringComparison.OrdinalIgnoreCase) &&
+        var model = LocalModelFolder.Scan(modelRoot)
+            .FirstOrDefault(m => m.FileName.StartsWith("Qwen2.5-7B"));
+        return model is not null &&
+               model.DisplayName.Contains("Qwen2.5 7B", StringComparison.OrdinalIgnoreCase) &&
                !model.DisplayName.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase);
     });
     Check("context size is read from the GGUF header", () =>
     {
-        var model = LocalModelFolder.Scan(modelRoot)[0];
-        return model.ContextSize == 32768;
+        var model = LocalModelFolder.Scan(modelRoot)
+            .FirstOrDefault(m => m.FileName.StartsWith("Qwen2.5-7B"));
+        return model?.ContextSize == 32768;
     });
 
     // The classic broken download: an HTML error page saved with a .gguf name.
@@ -898,10 +901,10 @@ try
         return split.Count == 1 && split[0].FileName.Contains("00001-of-00002");
     });
 
-    Check("the biggest valid model is picked by default", () =>
+    Check("the biggest plausible model is picked by default", () =>
     {
-        var picked = LocalModelFolder.Pick(null, modelRoot);
-        return picked is not null && picked.SizeBytes >= 1024 && !picked.FileName.Contains("broken");
+        var picked = LocalModelFolder.Pick(null, modelRoot, minimumBytes: 512);
+        return picked is not null && picked.FileName == "Qwen2.5-7B-Instruct-Q4_K_M.gguf";
     });
     Check("an explicitly chosen file wins", () =>
         LocalModelFolder.Pick(Path.Combine(modelRoot, "Qwen2.5-7B-Instruct-Q4_K_M.gguf"), modelRoot)?.FileName
@@ -915,8 +918,10 @@ try
 
     // The engine command line: -m <file>, never a Hugging Face download.
     var settings = new OliSettings { ContextSize = 8192, GpuLayers = 99, CpuThreads = 4 };
-    var planModel = LocalModelFolder.Scan(modelRoot)[0];
-    var plan = EngineLauncher.Plan(planModel, settings);
+    // Test files are a few KB, so the "unfinished download" floor is lowered for these checks.
+    var planModel = LocalModelFolder.Pick(
+        Path.Combine(modelRoot, "Qwen2.5-7B-Instruct-Q4_K_M.gguf"), modelRoot, minimumBytes: 512)!;
+    var plan = EngineLauncher.Plan(planModel, settings, minimumBytes: 512);
     Check("the engine is started with -m and the chosen file", () =>
     {
         var index = plan.Arguments.ToList().IndexOf("-m");
@@ -927,7 +932,7 @@ try
     Check("the context is clamped to what the file supports", () =>
     {
         var small = new OliSettings { ContextSize = 65536 };
-        var limited = EngineLauncher.Plan(planModel, small);
+        var limited = EngineLauncher.Plan(planModel, small, minimumBytes: 512);
         var index = limited.Arguments.ToList().IndexOf("--ctx-size");
         return limited.Arguments[index + 1] == "32768";
     });
@@ -939,7 +944,7 @@ try
     Check("a broken file blocks the start with a readable reason", () =>
     {
         var broken = LocalModelFolder.Inspect(fakeFile);
-        var refused = EngineLauncher.Plan(broken, settings);
+        var refused = EngineLauncher.Plan(broken, settings, minimumBytes: 512);
         return !refused.CanStart && refused.Problem.Length > 10;
     });
 

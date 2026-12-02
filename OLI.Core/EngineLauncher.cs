@@ -29,7 +29,7 @@ public static class EngineLauncher
     /// <summary>Default context when the file or settings say nothing sensible.</summary>
     public const int DefaultContext = 8192;
 
-    public static EnginePlan Plan(LocalModel? model, OliSettings settings, int port = 8080)
+    public static EnginePlan Plan(LocalModel? model, OliSettings settings, int port = 8080, long minimumBytes = LocalModelFolder.MinimumPlausibleBytes)
     {
         if (model is null)
         {
@@ -39,7 +39,7 @@ public static class EngineLauncher
                 "OLI запустит llama-server с этим файлом.");
         }
 
-        var problem = LocalModelFolder.Problem(model);
+        var problem = LocalModelFolder.Problem(model, minimumBytes);
         if (problem.Length > 0)
             return new EnginePlan(false, model.Path, model.DisplayName, [], problem, problem);
 

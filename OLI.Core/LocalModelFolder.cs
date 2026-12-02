@@ -28,8 +28,11 @@ public sealed record LocalModel(string Path, string FileName, long SizeBytes, st
         ? $"{DisplayName} · {Quantization} · {TextFormats.Size(SizeBytes)}"
         : $"{DisplayName} · {Quantization}";
 
-    /// <summary>Part of a multi-file split ("…-00002-of-00003.gguf") — the first part is the model.</summary>
-    public bool IsSplitPart => SplitPartIndex > 0;
+    /// <summary>
+    /// A tail part of a multi-file split ("…-00002-of-00003.gguf"). Part 00001 is the model
+    /// itself: llama-server is given that file and follows the rest by name.
+    /// </summary>
+    public bool IsSplitPart => SplitPartIndex > 1;
     public int SplitPartIndex =>
         System.Text.RegularExpressions.Regex.Match(FileName, @"-(\d{5})-of-\d{5}", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m
             ? int.Parse(m.Groups[1].Value)
@@ -150,7 +153,7 @@ public static class LocalModelFolder
     }
 
     /// <summary>Picks the model to serve: the file the user chose, else the biggest valid one.</summary>
-    public static LocalModel? Pick(string? preferredPath, string? folder = null)
+    public static LocalModel? Pick(string? preferredPath, string? folder = null, long minimumBytes = MinimumPlausibleBytes)
     {
         var all = Scan(folder);
         if (all.Count == 0) return null;
@@ -161,15 +164,22 @@ public static class LocalModelFolder
                 string.Equals(m.FileName, Path.GetFileName(preferredPath), StringComparison.OrdinalIgnoreCase));
             if (exact is not null) return exact;
         }
-        return all.FirstOrDefault(m => m.SizeBytes >= MinimumPlausibleBytes) ?? all[0];
+        // Never hand llama-server a file that is obviously broken when a good one exists.
+        return all.FirstOrDefault(m => LooksLikeGguf(m.Path) && m.SizeBytes >= minimumBytes) ??
+               all.FirstOrDefault(m => LooksLikeGguf(m.Path)) ??
+               all[0];
     }
 
-    /// <summary>Why llama-server will fail with this file, or an empty string when it looks fine.</summary>
-    public static string Problem(LocalModel model)
+    /// <summary>
+    /// Why llama-server will fail with this file, or an empty string when it looks fine.
+    /// <paramref name="minimumBytes"/> is a parameter so tests can use tiny files while the
+    /// real rule stays "a model smaller than 100 MB is an unfinished download".
+    /// </summary>
+    public static string Problem(LocalModel model, long minimumBytes = MinimumPlausibleBytes)
     {
         if (!LooksLikeGguf(model.Path))
             return $"{model.FileName} — это не GGUF-модель (файл повреждён или скачался как страница сайта).";
-        if (model.SizeBytes < MinimumPlausibleBytes)
+        if (model.SizeBytes < minimumBytes)
             return $"{model.FileName} слишком мал ({TextFormats.Size(model.SizeBytes)}) — скачивание не завершилось.";
         return "";
     }
