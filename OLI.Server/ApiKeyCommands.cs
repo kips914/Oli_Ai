@@ -98,13 +98,13 @@ public static class ApiKeyCommands
         Console.WriteLine($" Действует:  {expires}");
         Console.WriteLine();
         Console.WriteLine(" Проверить из терминала:");
-        Console.WriteLine($"   curl http://127.0.0.1:{port}/v1/models -H \\"Authorization: Bearer {secret}\\"");
+        Console.WriteLine($"   curl http://127.0.0.1:{port}/v1/models -H \"Authorization: Bearer {secret}\"");
         if (lan is not null)
-            Console.WriteLine($"   curl http://{lan}:{port}/v1/models -H \\"Authorization: Bearer {secret}\\"");
+            Console.WriteLine($"   curl http://{lan}:{port}/v1/models -H \"Authorization: Bearer {secret}\"");
         Console.WriteLine();
         Console.WriteLine(" В сторонней программе (Cursor, Open WebUI, ChatBox):");
         Console.WriteLine($"   адрес API: http://{(lan ?? "127.0.0.1")}:{port}/v1");
-        Console.WriteLine($"   модель:    oli");
+        Console.WriteLine("   модель:    oli");
         Console.WriteLine($"   ключ:      {secret}");
         Console.WriteLine();
         return 0;
