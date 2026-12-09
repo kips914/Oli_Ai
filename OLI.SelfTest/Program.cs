@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net.Http.Json;
 using OLI.Agent;
 using OLI.Core;
 using OLI.Web;
@@ -750,6 +751,51 @@ await using (var live = new OLI.Server.ServerHost(new OLI.Server.ServerOptions
 
     var afterDelete = await client.ListChatsAsync();
     Check("the deleted chat did not come back", () => afterDelete.All(t => t.Id != freshId));
+
+    // ---- API keys over real HTTP: the whole point is that curl works without a login
+    using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{livePort}") };
+
+    using var createResponse = await http.PostAsJsonAsync("/api/keys",
+        new { name = "SelfTest", scope = "chat", expiresInDays = 30 });
+    var created = await createResponse.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+    var newKey = created.TryGetProperty("key", out var keyElement) ? keyElement.GetString() ?? "" : "";
+    Check("a key can be created over HTTP by the local admin", () =>
+        createResponse.IsSuccessStatusCode && ApiKeys.LooksLikeKey(newKey));
+    Check("the created key is returned once and looks usable", () =>
+        created.TryGetProperty("usage", out var usage) &&
+        usage.GetString()!.StartsWith("Authorization: Bearer oli_", StringComparison.Ordinal));
+
+    using var modelsRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/models");
+    modelsRequest.Headers.TryAddWithoutValidation("Authorization", "Bearer " + newKey);
+    using var modelsResponse = await http.SendAsync(modelsRequest);
+    var modelsBody = await modelsResponse.Content.ReadAsStringAsync();
+    Check("/v1/models accepts an API key without a login", () =>
+        modelsResponse.IsSuccessStatusCode && modelsBody.Contains("\"oli\"", StringComparison.Ordinal));
+
+    using var anonymousModels = await http.GetAsync("/v1/models");
+    Check("/v1/models without a key is refused", () => (int)anonymousModels.StatusCode == 401);
+
+    using var chatRequest = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions");
+    chatRequest.Headers.TryAddWithoutValidation("Authorization", "Bearer " + newKey);
+    chatRequest.Content = System.Net.Http.Json.JsonContent.Create(new
+    {
+        model = "oli",
+        messages = new[] { new { role = "user", content = "привет" } },
+    });
+    using var chatResponse = await http.SendAsync(chatRequest);
+    var chatBody = await chatResponse.Content.ReadAsStringAsync();
+    Check("the model engine being off is a 503 with a reason, not a 500", () =>
+        (int)chatResponse.StatusCode == 503 && chatBody.Contains("engine_unavailable", StringComparison.Ordinal));
+
+    using var badKeyRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/models");
+    badKeyRequest.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKeys.Create());
+    using var badKeyResponse = await http.SendAsync(badKeyRequest);
+    Check("an unknown key is refused", () => (int)badKeyResponse.StatusCode == 401);
+
+    using var keysListResponse = await http.GetAsync("/api/keys");
+    var keysList = await keysListResponse.Content.ReadAsStringAsync();
+    Check("the admin list shows keys without their secrets", () =>
+        keysListResponse.IsSuccessStatusCode && !keysList.Contains(newKey, StringComparison.Ordinal));
 }
 
 // The exact reported failure: a second server on the same port. It must reuse the running
@@ -859,7 +905,7 @@ try
     var keyStore = new OLI.Server.Accounts.ApiKeyStore(Path.Combine(keyRoot, "apikeys.json"));
     var (record, secret, createError) = await keyStore.CreateAsync("Cursor", "acc-1", ApiKeyScope.Files, null);
     Check("a key is created with a name, scope and prefix", () =>
-        record is not null && createError.Length == 0 && record.Name == "Cursor" &&
+        record is not null && createError is null && record.Name == "Cursor" &&
         record.Scope == ApiKeyScope.Files && record.Prefix.StartsWith("oli_", StringComparison.Ordinal));
 
     Check("the secret resolves to its account", () =>
