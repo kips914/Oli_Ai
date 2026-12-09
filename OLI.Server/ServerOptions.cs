@@ -46,6 +46,24 @@ public sealed class ServerOptions
     /// </summary>
     public string AdminToken { get; set; } = "";
 
+    // ---- API keys / OpenAI-compatible access ------------------------------
+    /// <summary>
+    /// Accept API keys (<c>oli_…</c>) as credentials on /api and /v1. Each key acts as its own
+    /// user, so quotas, history and workspace limits apply exactly as for the phone.
+    /// </summary>
+    public bool ApiKeysEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Model id reported by <c>/v1/models</c>. Clients pick this up as the "model" to send.
+    /// </summary>
+    public string PublicModelId { get; set; } = "oli";
+
+    /// <summary>
+    /// With API keys enabled, loopback requests without any credentials are treated as the
+    /// local admin. Set to false on a shared PC where "localhost" must not bypass the key.
+    /// </summary>
+    public bool TrustLoopbackAsAdmin { get; set; } = true;
+
     /// <summary>Dynamic per-user token limits (tokens in + out).</summary>
     public int SoloHourlyTokens { get; set; } = 150_000;
     public int SoloDailyTokens { get; set; } = 600_000;

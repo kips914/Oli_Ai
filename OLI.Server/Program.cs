@@ -2,13 +2,37 @@ using System.Diagnostics;
 using OLI.Core;
 using OLI.Server;
 
-// OLI.Server.exe — runs the always-on gateway on this PC.
-//   OLI.Server.exe [--port 8765] [--host 0.0.0.0] [--data <dir>] [--admin-token <token>]
+// OLI.Server.exe — runs the always-on gateway on this PC, and manages its API keys.
+//   OLI.Server.exe [serve] [--port 8765] [--host 0.0.0.0] [--data <dir>] [--admin-token <t>]
+//   OLI.Server.exe key new -n "Cursor" [-s chat|files|admin] [--days 30]
+//   OLI.Server.exe key list
+//   OLI.Server.exe key revoke <id|prefix>
+//   OLI.Server.exe url
 // Settings come from the desktop app (settings.json → "Server"); CLI flags win.
-// Ctrl+C stops it. The desktop app can also start/stop the server in-process.
+// Ctrl+C stops the server. The desktop app can also start/stop the server in-process.
 
 // Readable Russian instead of "?" in a double-clicked console window.
 ConsoleUi.Prepare("OLI Server");
+
+// ---------------------------------------------------------------- subcommands
+// `key` and `url` work without starting a server: a key is created before anything is
+// listening, and `url` only prints addresses. These are what a terminal user needs.
+var command = args.Length > 0 && !args[0].StartsWith('-') ? args[0].ToLowerInvariant() : "serve";
+if (command is "key" or "keys")
+    return await ApiKeyCommands.RunAsync(args.Skip(1).ToArray());
+if (command is "url" or "urls")
+{
+    var port = 8765;
+    for (var i = 0; i < args.Length - 1; i++)
+        if (args[i] == "--port" && int.TryParse(args[i + 1], out var parsedPort)) port = parsedPort;
+    return ApiKeyCommands.PrintAddresses(port);
+}
+if (command == "serve") args = args.Skip(1).ToArray();
+else
+{
+    Console.Error.WriteLine($"Неизвестная команда: {command}. Смотрите: OLI.Server.exe --help");
+    return 2;
+}
 
 var settings = SettingsStore.Load();
 var s = settings.Server;
@@ -57,8 +81,15 @@ for (var i = 0; i < args.Length; i++)
         case "--cert" when next is not null: options.CertificatePath = next; break;
         case "--cert-password" when next is not null: options.CertificatePassword = next; break;
         case "--no-registration": options.AllowRegistration = false; break;
+        case "--no-api-keys": options.ApiKeysEnabled = false; break;
+        case "--public-model" when next is not null: options.PublicModelId = next; break;
+        case "--no-localhost-admin": options.TrustLoopbackAsAdmin = false; break;
         case "--help" or "-h":
             Console.WriteLine("OLI Server — многопользовательский шлюз для приложения OLI Mobile.");
+            Console.WriteLine("  --api-keys         принимать ключи oli_… (включено по умолчанию)");
+            Console.WriteLine("  --no-api-keys      выключить ключи (только вход по логину и паролю)");
+            Console.WriteLine("  --public-model <m> имя модели в /v1/models (по умолчанию oli)");
+            Console.WriteLine("  --no-localhost-admin  не считать localhost администратором");
             Console.WriteLine("  --port <n>         порт (по умолчанию 8765)");
             Console.WriteLine("  --host <addr>      адрес привязки (0.0.0.0 — доступ по сети)");
             Console.WriteLine("  --data <dir>       папка данных (accounts.json, workspaces)");
@@ -120,6 +151,9 @@ if (!string.IsNullOrWhiteSpace(options.Tunnel.LastPublicUrl))
     Console.WriteLine($" Через интернет:      {options.Tunnel.LastPublicUrl} (включите туннель в пульте администратора)");
 Console.WriteLine(" Мобильный интернет / учёба: OLI на ПК → «Пульт админа» → «🌍 Дам доступ из интернета»,");
 Console.WriteLine(" затем в приложении: Настройки → «Вставить код подключения».");
+Console.WriteLine();
+Console.WriteLine(" Сторонние программы (Cursor, Open WebUI): адрес API /v1 и ключ из");
+Console.WriteLine(" «OLI.Server.exe key new» — эта же консоль покажет пример curl.");
 Console.WriteLine();
 Console.WriteLine(" Ctrl+C — остановить сервер.");
 

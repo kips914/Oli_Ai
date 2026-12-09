@@ -48,6 +48,8 @@ public sealed class ServerHost : IAsyncDisposable
     private readonly UsageStore _usage;
     private readonly ChatStore _chats;
     private readonly LimitPolicy _limits;
+    /// <summary>API keys (<c>oli_…</c>) for scripts and OpenAI-compatible clients.</summary>
+    private readonly ApiKeyStore _apiKeys;
     private LanBeacon? _beacon;
     /// <summary>True when this instance did not bind: a working OLI already owns the port.</summary>
     private bool _reuseExisting;
@@ -63,6 +65,7 @@ public sealed class ServerHost : IAsyncDisposable
         _options = options;
         Directory.CreateDirectory(_options.DataRoot);
         _accounts = new AccountStore(Path.Combine(_options.DataRoot, "accounts.json"));
+        _apiKeys = new ApiKeyStore(Path.Combine(_options.DataRoot, "apikeys.json"));
         _workspaces = new UserWorkspaceRegistry(Path.Combine(_options.DataRoot, "workspaces"));
         _llama = new LlamaClient(_options.LlamaBaseUrl);
         _web = new WebSearch(20, OliSearchProvider.Auto)
@@ -268,6 +271,205 @@ public sealed class ServerHost : IAsyncDisposable
             port = _options.Port,
             name = Environment.MachineName,
         }));
+
+        // ------------------------------------------------------------ OpenAI-compatible API
+        // Point Cursor / Open WebUI / ChatBox at http://<pc>:8765/v1 with an OLI key and the
+        // local model answers like any OpenAI endpoint. Everything below maps onto the same
+        // AgentSession the phone uses, so tools, history and quotas are not a second system.
+        app.MapGet("/v1/models", (HttpContext http, CancellationToken ct) =>
+        {
+            if (!_options.ApiKeysEnabled) return Results.Json(new { error = "API-ключи отключены." }, statusCode: 404);
+            var account = CurrentAccount(http);
+            if (account is null) return Unauthorized();
+
+            var ids = new List<string> { _options.PublicModelId, "oli-pass", "oli-son" };
+            var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return Results.Json(new
+            {
+                @object = "list",
+                data = ids.Distinct().Select(id => new
+                {
+                    id,
+                    @object = "model",
+                    created,
+                    owned_by = "oli",
+                }),
+            });
+        });
+
+        app.MapGet("/v1/models/{id}", (string id, HttpContext http) =>
+        {
+            if (!_options.ApiKeysEnabled) return Results.Json(new { error = "API-ключи отключены." }, statusCode: 404);
+            if (CurrentAccount(http) is null) return Unauthorized();
+            return Results.Json(new
+            {
+                id,
+                @object = "model",
+                created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                owned_by = "oli",
+            });
+        });
+
+        app.MapPost("/v1/chat/completions", async (HttpContext http, CancellationToken ct) =>
+        {
+            if (!_options.ApiKeysEnabled) return Results.Json(new { error = "API-ключи отключены." }, statusCode: 404);
+            var account = CurrentAccount(http);
+            if (account is null) return Unauthorized();
+
+            OpenAiChatRequest? request;
+            try
+            {
+                request = await http.Request.ReadFromJsonAsync<OpenAiChatRequest>(ct);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = new { message = "Некорректный JSON: " + ex.Message, type = "invalid_request_error" } }, statusCode: 400);
+            }
+
+            var messages = request?.Messages?.Where(m => m is not null && !string.IsNullOrWhiteSpace(m.Role)).ToList() ?? [];
+            var lastUser = messages.LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase));
+            var text = (lastUser?.Content ?? "").Trim();
+            if (text.Length == 0)
+                return Results.Json(new { error = new { message = "Нет сообщения пользователя (role=user).", type = "invalid_request_error" } }, statusCode: 400);
+            if (text.Length > 8000)
+                return Results.Json(new { error = new { message = "Сообщение слишком длинное.", type = "invalid_request_error" } }, statusCode: 400);
+
+            var modelId = ApiKeys.NormalizeModel(request?.Model, _options.Model, _options.LiteModel);
+            var gate = _sessionLocks.GetOrAdd(account.Id, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(TimeSpan.FromSeconds(2), ct))
+                return Results.Json(new { error = new { message = "Предыдущий ответ ещё готовится.", type = "rate_limit_error" } }, statusCode: 429);
+
+            try
+            {
+                var session = GetSession(account);
+                session.ClearThread();          // /v1 is stateless: history is the client's business
+                session.SelectModel(modelId);
+                // System prompt of the client wins over OLI's own preamble when it sends one.
+                // Always applied, even when absent: otherwise one client's system prompt
+                // would keep steering the next client's answers.
+                var system = messages.FirstOrDefault(m => string.Equals(m.Role, "system", StringComparison.OrdinalIgnoreCase));
+                session.SetSystemPromptExtra(system?.Content);
+
+                var answer = await session.SendAsync(text, progress: null, ct);
+                var completion = TokenEstimator.Estimate(answer.Text);
+                var id = "chatcmpl-" + Guid.NewGuid().ToString("N")[..24];
+
+                return Results.Json(new
+                {
+                    id,
+                    @object = "chat.completion",
+                    created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    model = request?.Model ?? _options.PublicModelId,
+                    choices = new[]
+                    {
+                        new
+                        {
+                            index = 0,
+                            message = new { role = "assistant", content = answer.Text },
+                            finish_reason = "stop",
+                        },
+                    },
+                    usage = new
+                    {
+                        prompt_tokens = TokenEstimator.Estimate(string.Join("\n", messages.Select(m => m.Content))),
+                        completion_tokens = completion,
+                        total_tokens = TokenEstimator.Estimate(text) + completion,
+                    },
+                });
+            }
+            catch (HttpRequestException ex)
+            {
+                // Same honest answer as /api/chat: the gateway is up, the model is not.
+                return Results.Json(new
+                {
+                    error = new
+                    {
+                        message = (string.IsNullOrWhiteSpace(ex.Message) ? "Движок модели не ответил." : ex.Message) +
+                                  " Откройте OLI на ПК: «Пульт админа» → «Проверить всё».",
+                        type = "engine_unavailable",
+                    },
+                }, statusCode: 503);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        });
+
+        // ------------------------------------------------------------ API keys (admin)
+        app.MapGet("/api/keys", (HttpContext http) =>
+        {
+            if (!IsAdminRequest(http)) return Unauthorized();
+            return Results.Json(new
+            {
+                enabled = _options.ApiKeysEnabled,
+                keys = _apiKeys.List().Select(k => new
+                {
+                    id = k.Id,
+                    name = k.Name,
+                    prefix = k.Prefix,
+                    scope = k.Scope.ToString().ToLowerInvariant(),
+                    created = k.CreatedAt,
+                    expires = k.ExpiresAt,
+                    lastUsed = k.LastUsedAt,
+                    state = k.State,
+                    accountId = k.AccountId,
+                }),
+            });
+        });
+
+        // The secret is returned exactly once — this is the only moment it exists in clear.
+        app.MapPost("/api/keys", async (HttpContext http, CreateKeyRequest request, CancellationToken ct) =>
+        {
+            if (!IsAdminRequest(http)) return Unauthorized();
+            if (!_options.ApiKeysEnabled) return Results.Json(new { error = "API-ключи отключены." }, statusCode: 400);
+
+            var scope = Enum.TryParse<ApiKeyScope>((request.Scope ?? "chat").Trim(), ignoreCase: true, out var parsed)
+                ? parsed
+                : ApiKeyScope.Chat;
+            var expires = request.ExpiresInDays is > 0 and var days
+                ? DateTimeOffset.UtcNow.AddDays(Math.Min(3650, days!.Value))
+                : (DateTimeOffset?)null;
+
+            // A key needs an account to act as: an isolated one, named after the key.
+            var name = string.IsNullOrWhiteSpace(request.Name) ? "Ключ " + DateTime.Now.ToString("dd.MM.yyyy HH:mm") : request.Name.Trim();
+            var userName = "key-" + Guid.NewGuid().ToString("N")[..10];
+            var (account, error) = await _accounts.RegisterAsync(userName, ApiKeys.Create() + "Aa1", name, "api-key");
+            if (account is null) return Results.Json(new { error = error ?? "Не удалось создать пользователя для ключа." }, statusCode: 500);
+
+            await _accounts.SetQuotaAsync(account.Id, _options.UserQuotaBytes);
+            account.QuotaBytes = _options.UserQuotaBytes;
+            account.IsAdmin = scope == ApiKeyScope.Admin;
+            _workspaces.Get(account.Id, account.QuotaBytes);
+
+            var (record, secret, keyError) = await _apiKeys.CreateAsync(name, account.Id, scope, expires);
+            if (record is null) return Results.Json(new { error = keyError }, statusCode: 400);
+
+            return Results.Json(new
+            {
+                id = record.Id,
+                name = record.Name,
+                key = secret,             // shown once
+                prefix = record.Prefix,
+                scope = record.Scope.ToString().ToLowerInvariant(),
+                expires = record.ExpiresAt,
+                usage = $"Authorization: Bearer {secret}",
+            });
+        });
+
+        app.MapPost("/api/keys/revoke", async (HttpContext http, KeyIdRequest request) =>
+        {
+            if (!IsAdminRequest(http)) return Unauthorized();
+            var ok = await _apiKeys.RevokeAsync(request.Id ?? "");
+            return ok ? Results.Json(new { ok = true }) : Results.Json(new { error = "Ключ не найден." }, statusCode: 404);
+        });
+
+        app.MapPost("/api/keys/delete", async (HttpContext http, KeyIdRequest request) =>
+        {
+            if (!IsAdminRequest(http)) return Unauthorized();
+            var ok = await _apiKeys.DeleteAsync(request.Id ?? "");
+            return ok ? Results.Json(new { ok = true }) : Results.Json(new { error = "Ключ не найден." }, statusCode: 404);
+        });
 
         // ------------------------------------------------------------ auth
 
@@ -1133,9 +1335,40 @@ public sealed class ServerHost : IAsyncDisposable
 
     private Account? CurrentAccount(HttpContext http)
     {
+        // Remember which key was used: the OpenAI endpoints and the admin list report it,
+        // and it makes "who is this request" answerable from the log.
+        if (ResolveApiKey(http, out var keyAccount) is { } key && keyAccount is not null)
+        {
+            http.Items["oli.apiKey"] = key;
+            http.Items["oli.apiKeyAccount"] = keyAccount;
+            return keyAccount;
+        }
+
         var token = BearerToken(http);
         if (token is null) return null;
         return _accounts.ResolveToken(token, out _);
+    }
+
+    /// <summary>
+    /// Looks the request's API key up. A key owns its own account, created on first use so
+    /// the very first <c>curl</c> with a fresh key does not need a registration step.
+    /// </summary>
+    private ApiKeyRecord? ResolveApiKey(HttpContext http, out Account? account)
+    {
+        account = null;
+        if (!_options.ApiKeysEnabled) return null;
+
+        var secret = ApiKeys.FromHeaders(
+            http.Request.Headers.Authorization.ToString(),
+            http.Request.Headers["X-Api-Key"].ToString(),
+            http.Request.Query["key"].ToString());
+        if (secret is null) return null;
+
+        var record = _apiKeys.Resolve(secret, out var accountId);
+        if (record is null) return null;
+
+        account = _accounts.FindById(accountId);
+        return record;
     }
 
     private static string? BearerToken(HttpContext http)
@@ -1157,7 +1390,12 @@ public sealed class ServerHost : IAsyncDisposable
         var account = CurrentAccount(http);
         if (account?.IsAdmin == true) return true;
 
-        // Loopback = the PC itself (the desktop admin remote).
+        // An API key with Admin scope is the scriptable equivalent of the desktop remote.
+        if (http.Items["oli.apiKey"] is ApiKeyRecord key && key.Scope == ApiKeyScope.Admin) return true;
+
+        // Loopback = the PC itself (the desktop admin remote). On a shared PC this can be
+        // switched off, so "localhost" stops being a free pass.
+        if (!_options.TrustLoopbackAsAdmin) return false;
         var remote = http.Connection.RemoteIpAddress;
         return remote is not null && IPAddress.IsLoopback(remote);
     }
@@ -1203,4 +1441,10 @@ public sealed class ServerHost : IAsyncDisposable
     public sealed record AdminQuotaRequest(string? AccountId, long QuotaBytes);
     public sealed record AdminDisableRequest(string? AccountId, bool Disabled);
     public sealed record AdminResetRequest(string? AccountId, string? NewPassword);
+    public sealed record CreateKeyRequest(string? Name, string? Scope, int? ExpiresInDays);
+    public sealed record KeyIdRequest(string? Id);
+
+    // ---- OpenAI-compatible shapes (only what OLI's own clients send) ----
+    public sealed record OpenAiChatRequest(string? Model, List<OpenAiMessage>? Messages, double? Temperature, int? MaxTokens);
+    public sealed record OpenAiMessage(string? Role, string? Content);
 }

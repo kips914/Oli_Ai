@@ -100,6 +100,31 @@ public sealed class AgentSession : IDisposable
     }
 
     /// <summary>
+    /// Forgets the conversation but keeps the settings. Used by the OpenAI-compatible
+    /// endpoint, where every request carries its own complete history: the client is the
+    /// source of truth, and a remembered thread would silently prepend the previous prompt.
+    /// </summary>
+    public void ClearThread()
+    {
+        lock (_historyLock)
+        {
+            _history.Clear();
+            _loadedThread = "";
+        }
+    }
+
+    /// <summary>
+    /// Replaces OLI's own preamble with the system prompt a foreign client sent.
+    /// Empty string restores the server default, so one client's prompt cannot leak into
+    /// the next request.
+    /// </summary>
+    public void SetSystemPromptExtra(string? systemPrompt)
+    {
+        var fallback = new OliSettings().SystemPromptExtra;
+        _settings.SystemPromptExtra = string.IsNullOrWhiteSpace(systemPrompt) ? fallback : systemPrompt!.Trim();
+    }
+
+    /// <summary>
     /// The thread the in-memory history belongs to. The server switches between the user's
     /// threads, and without this the model would remember the previous chat — the single
     /// most confusing bug of the old chat core.

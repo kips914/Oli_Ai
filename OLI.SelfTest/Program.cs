@@ -816,6 +816,82 @@ try
 finally { foreign.Stop(); }
 try { Directory.Delete(busyRoot, true); } catch { }
 
+// ------------------------------------------------------------ api keys
+// "Система API-ключа": a key must be recognisable, storable without the secret, revocable,
+// and usable as a normal credential on the OpenAI-compatible endpoint.
+Console.WriteLine("API keys");
+Check("a key looks like an OLI key", () =>
+{
+    var key = ApiKeys.Create();
+    return key.StartsWith("oli_", StringComparison.Ordinal) && key.Length >= 30 && ApiKeys.LooksLikeKey(key);
+});
+Check("two keys are never the same", () => ApiKeys.Create() != ApiKeys.Create());
+Check("an ordinary login token is not mistaken for a key", () =>
+    !ApiKeys.LooksLikeKey("AbCdEf0123456789xyz_abc-123456789012345678901234") && !ApiKeys.LooksLikeKey(""));
+Check("the stored form does not contain the secret", () =>
+{
+    var key = ApiKeys.Create();
+    return ApiKeys.Hash(key).Length == 64 && !ApiKeys.Hash(key).Contains(key[4..12], StringComparison.Ordinal);
+});
+Check("the list shows a mask, not the key", () =>
+{
+    var key = ApiKeys.Create();
+    var mask = ApiKeys.Mask(key);
+    return mask.Contains('…') && !mask.Contains(key[10..20], StringComparison.Ordinal);
+});
+Check("a key is read from Bearer, X-Api-Key and ?key=", () =>
+{
+    var key = ApiKeys.Create();
+    return ApiKeys.FromHeaders("Bearer " + key, "", "") == key &&
+           ApiKeys.FromHeaders("", key, "") == key &&
+           ApiKeys.FromHeaders("", "", key) == key &&
+           ApiKeys.FromHeaders("Bearer login-token-without-prefix", "", "") is null;
+});
+Check("model ids a foreign client sends are mapped to the served model", () =>
+    ApiKeys.NormalizeModel("oli", "oli-pass", "oli-son") == "oli-pass" &&
+    ApiKeys.NormalizeModel("oli-son", "oli-pass", "oli-son") == "oli-son" &&
+    ApiKeys.NormalizeModel("gpt-4o", "oli-pass", "oli-son") == "oli-pass" &&
+    ApiKeys.NormalizeModel(null, "oli-pass", "oli-son") == "oli-pass");
+
+var keyRoot = Path.Combine(Path.GetTempPath(), "oli-keys-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var keyStore = new OLI.Server.Accounts.ApiKeyStore(Path.Combine(keyRoot, "apikeys.json"));
+    var (record, secret, createError) = await keyStore.CreateAsync("Cursor", "acc-1", ApiKeyScope.Files, null);
+    Check("a key is created with a name, scope and prefix", () =>
+        record is not null && createError.Length == 0 && record.Name == "Cursor" &&
+        record.Scope == ApiKeyScope.Files && record.Prefix.StartsWith("oli_", StringComparison.Ordinal));
+
+    Check("the secret resolves to its account", () =>
+    {
+        var found = keyStore.Resolve(secret, out var accountId);
+        return found?.Id == record!.Id && accountId == "acc-1";
+    });
+    Check("the secret is not written to disk", () =>
+        !File.ReadAllText(Path.Combine(keyRoot, "apikeys.json")).Contains(secret, StringComparison.Ordinal));
+    Check("the same secret is refused to a stranger", () => keyStore.Resolve(ApiKeys.Create(), out _) is null);
+
+    await keyStore.RevokeAsync(record!.Prefix);
+    Check("a revoked key stops working immediately", () => keyStore.Resolve(secret, out _) is null);
+    Check("a revoked key is still listed, so it can be explained", () =>
+        keyStore.List().Any(k => k.Id == record.Id && k.State == "отозван"));
+
+    var (expiring, expiringSecret, _) = await keyStore.CreateAsync("One day", "acc-2", ApiKeyScope.Chat, DateTimeOffset.UtcNow.AddSeconds(-1));
+    Check("an expired key is refused and labelled", () =>
+        keyStore.Resolve(expiringSecret, out _) is null && expiring!.State == "истёк");
+
+    Check("keys survive a restart of the server", () =>
+    {
+        var (kept, keptSecret, _) = keyStore.CreateAsync("Persistent", "acc-3", ApiKeyScope.Chat, null).GetAwaiter().GetResult();
+        var reopened = new OLI.Server.Accounts.ApiKeyStore(Path.Combine(keyRoot, "apikeys.json"));
+        return kept is not null && reopened.Resolve(keptSecret, out var accountId)?.Id == kept.Id && accountId == "acc-3";
+    });
+}
+finally
+{
+    try { Directory.Delete(keyRoot, true); } catch { }
+}
+
 // ------------------------------------------------------------ model folder
 // "Закину модель в папку — сервер поднимется с ней": these checks pin what that promise
 // means, without llama.cpp and without a 3 GB download.
