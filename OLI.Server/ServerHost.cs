@@ -427,8 +427,8 @@ public sealed class ServerHost : IAsyncDisposable
             var scope = Enum.TryParse<ApiKeyScope>((request.Scope ?? "chat").Trim(), ignoreCase: true, out var parsed)
                 ? parsed
                 : ApiKeyScope.Chat;
-            var expires = request.ExpiresInDays is > 0 and var days
-                ? DateTimeOffset.UtcNow.AddDays(Math.Min(3650, days!.Value))
+            var expires = request.ExpiresInDays is > 0
+                ? DateTimeOffset.UtcNow.AddDays(Math.Min(3650, request.ExpiresInDays.Value))
                 : (DateTimeOffset?)null;
 
             // A key needs an account to act as: an isolated one, named after the key.
